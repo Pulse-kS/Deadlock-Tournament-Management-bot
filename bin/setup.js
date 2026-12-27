@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Installer script version: 20260807.1
+// Installer script version: 20261227.1
 'use strict';
 
 /**
@@ -212,7 +212,8 @@ function putSecret(key, value) {
   if (result.status !== 0) {
     console.error(`  Could not set ${key}:`);
     console.error('  ' + (result.stderr || result.stdout || '(no error output)').trim());
-    return false;
+    console.error('Setup stopped. Fix the problem above, then run run-setup.bat again.');
+    process.exit(1);
   }
   console.log(`  Set ${key}.`);
   return true;
@@ -249,47 +250,39 @@ async function ask(rl, question, opts) {
 }
 
 /**
- * Same as ask(), but echoes "*" for each character instead of the
- * character itself - used for secret values (bot token, API keys) so
- * they aren't visible on-screen while being typed, or left sitting in
- * terminal scrollback/screen recordings/session-logging software
- * afterward. RELAY_SECRET doesn't need this - it's generated
- * automatically rather than typed - but everything pasted in by hand
- * does.
- *
- * Works by temporarily overriding the readline Interface's internal
- * _writeToOutput - the standard (if undocumented) way to intercept its
- * per-keystroke echo, since Node's readline has never grown a public
- * masked-input option. The prompt text itself is written directly
- * beforehand (via rl.output), before the override is installed, so
- * only what's actually typed gets masked.
+ * Same as ask(), but hides what's typed/pasted - used for secret values
+ * so they aren't left on screen or in terminal scrollback. Readline
+ * echoes through rl.output.write, so that is muted while the question is
+ * open, then a character count confirms the paste worked.
  * @param {import('readline/promises').Interface} rl
  * @param {string} question
  * @param {{defaultValue?: string, required?: boolean}} [opts]
  * @return {Promise<string>}
  */
-function askSecret(rl, question, opts) {
+async function askSecret(rl, question, opts) {
   opts = opts || {};
   const suffix = opts.defaultValue ? ` [${opts.defaultValue}]` : '';
-  rl.output.write(`${question}${suffix}: `);
-  return new Promise((resolve) => {
-    const originalWrite = rl._writeToOutput ? rl._writeToOutput.bind(rl) : null;
-    rl._writeToOutput = function (stringToWrite) {
-      rl.output.write(/[\r\n]/.test(stringToWrite) ? stringToWrite : '*');
-    };
-    rl.question('', (answer) => {
-      if (originalWrite) rl._writeToOutput = originalWrite;
-      else delete rl._writeToOutput;
-      const trimmed = answer.trim();
-      if (!trimmed && opts.defaultValue) { resolve(opts.defaultValue); return; }
-      if (!trimmed && opts.required) {
-        console.log('  This one is required - please enter a value.');
-        resolve(askSecret(rl, question, opts));
-        return;
-      }
-      resolve(trimmed);
-    });
-  });
+  const out = rl.output;
+  out.write(`${question}${suffix} (input is hidden - paste, then press Enter): `);
+  const originalWrite = out.write;
+  out.write = () => true;
+  let answer;
+  try {
+    answer = (await rl.question('')).trim();
+  } finally {
+    out.write = originalWrite;
+  }
+  out.write('\n');
+  if (answer) {
+    console.log(`  Received ${answer.length} characters.`);
+    return answer;
+  }
+  if (opts.defaultValue) return opts.defaultValue;
+  if (opts.required) {
+    console.log('  This one is required - please enter a value.');
+    return askSecret(rl, question, opts);
+  }
+  return '';
 }
 
 async function main() {
@@ -422,11 +415,13 @@ async function main() {
   console.log('needed by Cloudflare at all - it\'s just saved here so a future spreadsheet');
   console.log('upgrade won\'t need to ask for it separately.)');
   const sheetUrl = await ask(rl, 'SHEET_WEBHOOK_URL (optional, can set later)');
-  putSecret('SHEET_WEBHOOK_URL', sheetUrl || 'not-set-yet');
-  if (!sheetUrl) deferred.push('SHEET_WEBHOOK_URL');
+  // Blank = leave whatever the Worker already has (matters on re-runs).
+  if (sheetUrl) putSecret('SHEET_WEBHOOK_URL', sheetUrl);
+  else deferred.push('SHEET_WEBHOOK_URL');
   const sheetSecret = await askSecret(rl, 'SHEET_WEBHOOK_SECRET (optional, can set later)');
-  putSecret('SHEET_WEBHOOK_SECRET', sheetSecret || 'not-set-yet');
-  if (!sheetSecret) deferred.push('SHEET_WEBHOOK_SECRET');
+  // Blank = leave whatever the Worker already has (matters on re-runs).
+  if (sheetSecret) putSecret('SHEET_WEBHOOK_SECRET', sheetSecret);
+  else deferred.push('SHEET_WEBHOOK_SECRET');
   const scriptId = await ask(rl, 'Script ID (optional)');
   if (scriptId) saveBotConfig({ scriptId });
 
