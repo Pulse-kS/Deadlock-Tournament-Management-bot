@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Installer script version: 20260807.1
+// Installer script version: 20261227.2
 'use strict';
 
 /**
@@ -330,39 +330,39 @@ async function ask(rl, question, opts) {
 }
 
 /**
- * Same as ask(), but echoes "*" for each character instead of the
- * character itself - used for secret values so they aren't visible
- * on-screen while typed or left in terminal scrollback/screen
- * recordings afterward. See setup.js's askSecret for the full
- * explanation of how this works (temporarily overriding readline's
- * internal _writeToOutput).
+ * Same as ask(), but hides what's typed/pasted - used for secret values
+ * so they aren't left on screen or in terminal scrollback. Readline
+ * echoes through rl.output.write, so that is muted while the question is
+ * open, then a character count confirms the paste worked.
  * @param {import('readline/promises').Interface} rl
  * @param {string} question
  * @param {{defaultValue?: string, required?: boolean}} [opts]
  * @return {Promise<string>}
  */
-function askSecret(rl, question, opts) {
+async function askSecret(rl, question, opts) {
   opts = opts || {};
   const suffix = opts.defaultValue ? ` [${opts.defaultValue}]` : '';
-  rl.output.write(`${question}${suffix}: `);
-  return new Promise((resolve) => {
-    const originalWrite = rl._writeToOutput ? rl._writeToOutput.bind(rl) : null;
-    rl._writeToOutput = function (stringToWrite) {
-      rl.output.write(/[\r\n]/.test(stringToWrite) ? stringToWrite : '*');
-    };
-    rl.question('', (answer) => {
-      if (originalWrite) rl._writeToOutput = originalWrite;
-      else delete rl._writeToOutput;
-      const trimmed = answer.trim();
-      if (!trimmed && opts.defaultValue) { resolve(opts.defaultValue); return; }
-      if (!trimmed && opts.required) {
-        console.log('  This one is required - please enter a value.');
-        resolve(askSecret(rl, question, opts));
-        return;
-      }
-      resolve(trimmed);
-    });
-  });
+  const out = rl.output;
+  out.write(`${question}${suffix} (input is hidden - paste, then press Enter): `);
+  const originalWrite = out.write;
+  out.write = () => true;
+  let answer;
+  try {
+    answer = (await rl.question('')).trim();
+  } finally {
+    out.write = originalWrite;
+  }
+  out.write('\n');
+  if (answer) {
+    console.log(`  Received ${answer.length} characters.`);
+    return answer;
+  }
+  if (opts.defaultValue) return opts.defaultValue;
+  if (opts.required) {
+    console.log('  This one is required - please enter a value.');
+    return askSecret(rl, question, opts);
+  }
+  return '';
 }
 
 async function main() {
@@ -381,8 +381,10 @@ async function main() {
   }
   console.log(`Using ${(versionCheck.stdout || '').trim()}`);
 
-  const whoami = run('npx', ['wrangler', 'whoami']);
-  const loggedIn = whoami.status === 0 && /You are logged in|account/i.test(whoami.stdout || '');
+  const whoami = run('npx', ['wrangler', 'whoami', '--json']);
+  // --json exits non-zero when logged out. Don't match the plain text:
+  // its logged-out message also contains the word "account".
+  const loggedIn = whoami.status === 0;
   if (!loggedIn) {
     console.log('');
     console.log('Opening your browser to log into Cloudflare (the same account your existing');

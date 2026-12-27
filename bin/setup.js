@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Installer script version: 20261227.1
+// Installer script version: 20261227.2
 'use strict';
 
 /**
@@ -297,8 +297,10 @@ async function main() {
   }
   console.log(`Using ${(versionCheck.stdout || '').trim()}`);
 
-  const whoami = run('npx', ['wrangler', 'whoami']);
-  const loggedIn = whoami.status === 0 && /You are logged in|account/i.test(whoami.stdout || '');
+  const whoami = run('npx', ['wrangler', 'whoami', '--json']);
+  // --json exits non-zero when logged out. Don't match the plain text:
+  // its logged-out message also contains the word "account".
+  const loggedIn = whoami.status === 0;
   if (!loggedIn) {
     console.log('');
     console.log('Opening your browser to log into Cloudflare (this is your Cloudflare account - not GitHub)...');
